@@ -3557,6 +3557,11 @@ export interface McpOAuthConfig {
   credentialKey: string
   /** Pre-registered public client; omission enables explicit dynamic registration. */
   clientId?: string
+  /**
+   * Secret of a pre-registered confidential client, or a `${credential:REF}` template naming it.
+   * Requires `clientId`.
+   */
+  clientSecret?: string
   /** Requested scope; omission uses the server's challenge. */
   scope?: string
   /** Deadline for each authorization-server request, in milliseconds (default 10000). */
@@ -6353,8 +6358,9 @@ export interface Config {
   /**
    * Canonical HTTP(S) root to advertise in the printed and opened URL,
    * `DSH_WEB_URL`, and `webApp.getAdvertisedUrl()`, which supplies the Web GUI
-   * URL in agent runtime context, e.g. `https://app.example/ui/`, normalized to end in `/`. Configures no routing
-   * or authentication; see [public deployments](../README.md#public-deployments).
+   * URL in agent runtime context, e.g. `https://app.example/ui/`, normalized to end in `/`. Also supplies the
+   * browser-facing OAuth callback root for connectors, including the mount prefix. Configures no routing or
+   * authentication; see [public deployments](../README.md#public-deployments).
    * Absent or YAML `null` advertises the bind-address URL.
    */
   publicUrl?: string

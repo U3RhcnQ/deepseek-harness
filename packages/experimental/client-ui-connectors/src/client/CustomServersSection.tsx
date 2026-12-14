@@ -116,7 +116,7 @@ export function CustomServersSection(props: CustomServersSectionProps): ReactNod
         {notices}
         <ServerDetail key={open?.id ?? ''} initial={open === undefined || raw === undefined ? emptyDraft() : draftFromEntry(open.name, raw)}
           status={open} entry={raw} taken={state.servers.filter(server => server !== open).map(server => server.name)}
-          saving={state.saving} t={t}
+          saving={state.saving} t={t} oauthRedirectUri={open?.oauthRedirectUri}
           account={running === undefined || raw?.oauth === undefined
             ? null
             : renderFactorySlot('connector.account', { account: `mcp:${running.name}`, presentation: 'section' })}

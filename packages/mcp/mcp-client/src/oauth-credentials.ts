@@ -9,7 +9,7 @@ import type { AuthProvider, FetchLike, StoredOAuthClientInformation } from '@mod
 import z from 'zod'
 import { McpAuthorizationRequired, McpLocalError, oauthFailure } from './diagnostic.ts'
 import type { McpOAuthConfig } from './oauth-options.ts'
-import { OAuthSchema } from './oauth-options.ts'
+import { OAuthSchema, validateOAuthConfig } from './oauth-options.ts'
 
 const ClientRecordSchema = z.object({
   version: z.literal(1),
@@ -89,7 +89,9 @@ export class McpOAuthCredentials {
   readonly key: CredentialKey
 
   constructor(private readonly ctx: Context, private readonly config: McpOAuthConfig) {
-    this.key = parseCredentialKey(OAuthSchema(config).credentialKey)
+    const resolved = OAuthSchema(config)
+    validateOAuthConfig(resolved, 'oauth')
+    this.key = parseCredentialKey(resolved.credentialKey)
     this.store()
   }
 

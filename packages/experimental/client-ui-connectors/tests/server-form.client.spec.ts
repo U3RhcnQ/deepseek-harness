@@ -21,6 +21,18 @@ describe('draftFromEntry', () => {
   it('reads OAuth, and keeps an Authorization header that names no stored token as a plain header', () => {
     expect(draftFromEntry('docs', { url: 'https://docs.example/mcp', oauth: { credentialKey: 'mcp-client/docs', clientId: 'app', scope: 'read' } }))
       .toMatchObject({ transport: 'streamable-http', auth: 'oauth', clientId: 'app', scope: 'read', headers: [] })
+    expect(draftFromEntry('docs', {
+      url: 'https://docs.example/mcp',
+      oauth: { credentialKey: 'mcp-client/docs', clientId: 'app', clientSecret: '${credential:MCP_DOCS_OAUTH_CLIENT_SECRET}' },
+    })).toMatchObject({
+      auth: 'oauth', clientId: 'app', clientSecret: '', clientSecretRef: 'MCP_DOCS_OAUTH_CLIENT_SECRET',
+    })
+    expect(draftFromEntry('docs', {
+      url: 'https://docs.example/mcp', oauth: { credentialKey: 'mcp-client/docs', clientSecret: 'literal-secret' },
+    })).toMatchObject({ auth: 'oauth', clientSecret: '' })
+    expect(draftFromEntry('docs', {
+      url: 'https://docs.example/mcp', oauth: { credentialKey: 'mcp-client/docs', clientSecret: 'literal-secret' },
+    })).not.toHaveProperty('clientSecretRef')
     expect(draftFromEntry('docs', { url: 'https://docs.example/mcp', headers: { authorization: 'Bearer literal' } }))
       .toMatchObject({ auth: 'none', tokenRef: undefined, headers: [{ key: 'authorization', value: 'Bearer literal', secret: false }] })
   })
@@ -92,6 +104,11 @@ describe('validateDraft', () => {
     expect(validateDraft(remote({ auth: 'oauth', name: 'Docs_1' }), [], { oauth: { clientId: 'app' } })).toEqual(['name-oauth'])
     expect(validateDraft(remote({ auth: 'oauth', headers: [{ key: 'Authorization', value: 'x', secret: false }] }), [])).toEqual(['authorization-header'])
     expect(validateDraft(remote({ headers: [{ key: 'Authorization', value: 'x', secret: false }] }), [])).toEqual([])
+    expect(validateDraft(remote({ auth: 'oauth', clientSecret: 's3cret' }), [])).toEqual(['client-secret-without-client-id'])
+    expect(validateDraft(remote({ auth: 'oauth', clientSecretRef: 'MCP_DOCS_OAUTH_CLIENT_SECRET' }), []))
+      .toEqual(['client-secret-without-client-id'])
+    expect(validateDraft(remote({ auth: 'oauth', clientId: 'app', clientSecret: 's3cret' }), [])).toEqual([])
+    expect(validateDraft(remote({ auth: 'oauth', clientId: 'app', clientSecretRef: 'MCP_DOCS_OAUTH_CLIENT_SECRET' }), [])).toEqual([])
   })
 })
 
@@ -130,6 +147,25 @@ describe('entryFromDraft', () => {
     expect(entryFromDraft(remote(), { oauth: { credentialKey: 'mcp-client/docs' } }).entry).not.toHaveProperty('oauth')
   })
 
+  it('stores an OAuth client secret under a credential reference and keeps a literal until it is replaced', () => {
+    expect(entryFromDraft(remote({ auth: 'oauth', clientId: 'app', clientSecret: 's3cret' }))).toEqual({
+      entry: {
+        serverName: 'docs', transport: 'streamable-http', url: 'https://docs.example/mcp', headers: {},
+        oauth: { credentialKey: 'mcp-client/docs', clientId: 'app', clientSecret: '${credential:MCP_DOCS_OAUTH_CLIENT_SECRET}' },
+      },
+      secrets: [{ ref: 'MCP_DOCS_OAUTH_CLIENT_SECRET', value: 's3cret' }],
+    })
+    expect(entryFromDraft(remote({ auth: 'oauth', clientId: 'app', clientSecretRef: 'MCP_DOCS_OAUTH_CLIENT_SECRET' }))).toEqual({
+      entry: {
+        serverName: 'docs', transport: 'streamable-http', url: 'https://docs.example/mcp', headers: {},
+        oauth: { credentialKey: 'mcp-client/docs', clientId: 'app', clientSecret: '${credential:MCP_DOCS_OAUTH_CLIENT_SECRET}' },
+      },
+      secrets: [],
+    })
+    expect(entryFromDraft(remote({ auth: 'oauth', clientId: 'app' }), { oauth: { clientSecret: 'literal-secret' } }).entry.oauth)
+      .toEqual({ credentialKey: 'mcp-client/docs', clientId: 'app', clientSecret: 'literal-secret' })
+  })
+
   it('keeps the grant an OAuth entry names and the OAuth fields the form does not edit, and writes the client fields again', () => {
     const saved = { oauth: { credentialKey: 'mcp-client/team-docs', clientId: 'old', scope: 'all', requestTimeoutMs: 5000 } }
     expect(entryFromDraft(remote({ auth: 'oauth', clientId: 'app' }), saved).entry.oauth)
@@ -161,7 +197,13 @@ it('lists the references of every value the MCP manager expands, each once', () 
     args: ['--token', '${credential:MCP_DOCS_ENV_A}', 7],
     env: { A: '${credential:MCP_DOCS_ENV_A}' },
     cwd: '/work/${credential:MCP_DOCS_DIR}',
-  })).toEqual(['MCP_DOCS_PATH', 'TEAM_ID', 'MCP_DOCS_HEADER_X_PAIR', 'MCP_DOCS_BIN', 'MCP_DOCS_ENV_A', 'MCP_DOCS_DIR'])
+    oauth: { clientSecret: '${credential:MCP_DOCS_OAUTH_CLIENT_SECRET}' },
+  })).toEqual([
+    'MCP_DOCS_PATH', 'TEAM_ID', 'MCP_DOCS_HEADER_X_PAIR', 'MCP_DOCS_BIN', 'MCP_DOCS_ENV_A', 'MCP_DOCS_DIR',
+    'MCP_DOCS_OAUTH_CLIENT_SECRET',
+  ])
+  expect(ownedRefs('docs', { oauth: { clientSecret: '${credential:MCP_DOCS_OAUTH_CLIENT_SECRET}' } }))
+    .toEqual(['MCP_DOCS_OAUTH_CLIENT_SECRET'])
 })
 
 it('finds an expression the Loader would evaluate at any depth of an entry, and none in plain values', () => {

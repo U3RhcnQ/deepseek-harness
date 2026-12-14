@@ -28,6 +28,8 @@ export interface ServerDraft {
   readonly token: string
   readonly tokenRef?: string | undefined
   readonly clientId: string
+  readonly clientSecret: string
+  readonly clientSecretRef?: string | undefined
   readonly scope: string
 }
 
@@ -35,6 +37,7 @@ export interface ServerDraft {
 export type DraftProblem =
   | 'name-invalid' | 'name-taken' | 'url-invalid' | 'command-missing' | 'token-missing'
   | 'row-key-missing' | 'row-key-duplicate' | 'row-key-reserved' | 'row-secret-missing' | 'authorization-header' | 'name-oauth'
+  | 'client-secret-without-client-id'
 
 /** The server row config to write, and the secret values to store under the references it uses. */
 export interface DraftEntry {
@@ -61,6 +64,8 @@ export type CustomServerView = CustomServerStatus & {
    * transport the form does not know, or holds a `!!js` expression.
    */
   readonly raw?: Readonly<Record<string, JsonValue>> | undefined
+  /** The browser-facing OAuth redirect URI the Host builds for an editable OAuth row, when one is available. */
+  readonly oauthRedirectUri?: string | undefined
   /**
    * Whether a layer other than the profile patch adds the row, such as a bundle; such a row can be edited and switched
    * but not removed.

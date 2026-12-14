@@ -15,6 +15,7 @@ import type ConfigEditor from '@deepseek-ai/dsh-config-editor'
 import { credentialKey, type CredentialKey, type CredentialProvider, type CredentialRef } from '@deepseek-ai/dsh-credentials'
 import type {} from '@deepseek-ai/dsh-launch-environment'
 import type {} from '@deepseek-ai/dsh-mcp-account'
+import { oauthRedirectUri } from '@deepseek-ai/dsh-mcp-client'
 import type McpServerManager from '@deepseek-ai/dsh-mcp-manager'
 import { Config as ServerRowConfig } from '@deepseek-ai/dsh-mcp-manager/server'
 import type { ChangeResult, PluginEntryId, PluginManager } from '@deepseek-ai/dsh-plugin-manager'
@@ -117,6 +118,21 @@ async function readRow({ entry, inserted }: Row): Promise<ServerRow> {
 /** Read every MCP server row of the profile's composition, including rows that are off and rows that did not start. */
 function readRows(editor: ConfigEditor): Promise<ServerRow[]> {
   return Promise.all(editor.configuration().filter(row => row.entry.options.name === SERVER_ROW).map(readRow))
+}
+
+/** The OAuth redirect URI an editable row's Host would use, or undefined when it names no readable grant. */
+function redirectUriOf(host: Context, raw: RowConfig): string | undefined {
+  const oauth = record(raw.oauth)
+  const key = oauth?.credentialKey
+  if (typeof key !== 'string') return undefined
+  const slash = key.indexOf('/')
+  if (slash <= 0) return undefined
+  try {
+    return oauthRedirectUri(host, credentialKey(key.slice(0, slash), key.slice(slash + 1))).href
+  } catch (_error) {
+    // Without a Web server or a readable key there is no URI to show.
+    return undefined
+  }
 }
 
 /** A digest of the rows' ids, configs, and switches, and of which rows the profile patch adds. */
@@ -292,7 +308,14 @@ export class Connectors extends TypertRemoteService {
     const services = this.services()
     if (services === undefined) return { available: false }
     const rows = await readRows(services.editor)
-    return { available: true, revision: revisionOf(rows), servers: rows.map(row => row.view) }
+    return {
+      available: true, revision: revisionOf(rows),
+      servers: rows.map((row) => {
+        const raw = row.view.raw
+        const redirect = raw === undefined ? undefined : redirectUriOf(this.host, raw)
+        return redirect === undefined ? row.view : { ...row.view, oauthRedirectUri: redirect }
+      }),
+    }
   }
 
   /** The services a change or an import works with; without one of them the request is refused before any step runs. */
@@ -472,7 +495,7 @@ async function writeServer(change: Change, draft: ServerDraft, row: ServerRow | 
   if (problems.length > 0) throw refused(name, `the server cannot be saved: ${problems.join(', ')}`)
   // A draft keeps a stored secret only by a reference its entry already uses, so it cannot reach another secret.
   const used = new Set(previous === undefined ? [] : entryRefs(previous))
-  const named = [...draft.headers, ...draft.env].map(item => item.ref).concat(draft.tokenRef)
+  const named = [...draft.headers, ...draft.env].map(item => item.ref).concat(draft.tokenRef, draft.clientSecretRef)
   if (named.some(ref => ref !== undefined && !used.has(ref))) throw refused(name, 'the server names a credential reference its entry does not use')
   const { entry, secrets } = entryFromDraft(draft, previous)
   const foreign = foreignRefs(others)

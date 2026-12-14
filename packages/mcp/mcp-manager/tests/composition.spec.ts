@@ -190,6 +190,18 @@ describe('mcp-manager real composition', () => {
     } } })).rejects.toThrow('servers.one.oauth expected')
     expect(await readFile(profile.patchPath, 'utf8')).toBe(saved)
   })
+
+  it('names the client secret when a settings write supplies one without a client ID', async () => {
+    const ctx = await registry()
+    const { profile } = await managerProfile(ctx, { base: { servers: {} } })
+    const saved = await readFile(profile.patchPath, 'utf8')
+    await expect(ctx.settings.update('mcp', { servers: { one: {
+      transport: 'streamable-http', url: 'https://example.invalid/mcp', enabled: false,
+      oauth: { credentialKey: 'mcp-client/secret', clientSecret: 'private' },
+    } } })).rejects.toThrow('servers.one.oauth: clientSecret requires clientId')
+    expect(await readFile(profile.patchPath, 'utf8')).toBe(saved)
+    expect(ctx.mcpManager.list()).toEqual([])
+  })
 })
 
 describe('mcp-manager server rows in a real profile', () => {

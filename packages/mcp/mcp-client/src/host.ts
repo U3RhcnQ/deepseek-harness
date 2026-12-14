@@ -15,6 +15,7 @@ import { resolveReconnectPolicy } from './connection.ts'
 import { templatedFields } from './credentials.ts'
 import { McpOAuthAuthorization } from './oauth.ts'
 import type { McpOAuthConfig } from './oauth-options.ts'
+import { validateOAuthConfig } from './oauth-options.ts'
 import { probeServer } from './probe.ts'
 import type { McpProbeOptions } from './probe.ts'
 import { connectionStatusIn } from './status.ts'
@@ -75,6 +76,7 @@ export class McpClientHost extends Service {
     if (hasOAuthWithAuthorizationHeader(config)) {
       throw new Error(`${where}: OAuth and an Authorization header cannot be configured together`)
     }
+    if (config.transport === 'streamable-http' && config.oauth !== undefined) validateOAuthConfig(config.oauth, `${where}.oauth`)
     if (config.expandTemplates) {
       for (const [value, field] of templatedFields(config)) assertTemplateSyntax(value, `${where}.${field}`)
     }

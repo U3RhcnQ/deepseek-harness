@@ -1,15 +1,16 @@
 /** Explicit browser authorization whose callback, flow, and in-flight work share one owner. */
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { AuthorizationSession } from '@deepseek-ai/dsh-authorization'
 import type { CredentialKey } from '@deepseek-ai/dsh-credentials'
-import type WebServer from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import { auth, exchangeAuthorization, extractWWWAuthenticateParams, OAuthError, OAuthErrorCode, validateAuthorizationResponseIssuer } from '@modelcontextprotocol/client'
 import type { OAuthClientProvider, OAuthDiscoveryState, StoredOAuthClientInformation } from '@modelcontextprotocol/client'
 import { McpTemplateBinding } from './credentials.ts'
 import { withDeadline } from './deadline.ts'
 import { McpLocalError } from './diagnostic.ts'
+import { oauthCallbackPath, oauthRedirectUri } from './oauth-callback.ts'
 import { assertOAuthUrl, McpOAuthCredentials, oauthFetch, oauthRecord, safeOAuthError } from './oauth-credentials.ts'
 import type { McpOAuthGrant } from './oauth-credentials.ts'
 import type { StreamableHttpConfig } from './index.ts'
@@ -96,7 +97,7 @@ export class McpOAuthAuthorization {
     const unregister = authorization.registerFlow({
       key: this.credentials.key, label: this.config.serverName,
       methods: [{ id: 'oauth', label: 'OAuth' }],
-      run: session => attempt.running = this.run(attempt, session, webServer),
+      run: session => attempt.running = this.run(attempt, session),
     })
     this.attempt = attempt
     attempt.done = authorization.begin({
@@ -168,7 +169,7 @@ export class McpOAuthAuthorization {
     return safe
   }
 
-  private async run(attempt: Attempt, session: AuthorizationSession, webServer: WebServer): Promise<void> {
+  private async run(attempt: Attempt, session: AuthorizationSession): Promise<void> {
     const deadline = new AbortController()
     const signal = AbortSignal.any([session.signal, deadline.signal])
     const timeout = setTimeout(() => { deadline.abort() }, this.config.oauth.authorizationTimeoutMs)
@@ -184,9 +185,10 @@ export class McpOAuthAuthorization {
     let verifier: string | undefined
     let consumed = false
     const state = randomBytes(32).toString('base64url')
-    const path = '/mcp/oauth/callback/' + createHash('sha256').update(this.credentials.key).digest('hex')
+    const path = oauthCallbackPath(this.credentials.key)
     try {
-      const redirectUri = webServer.getOrigin() + path
+      const redirectUri = oauthRedirectUri(this.ctx, this.credentials.key).href
+      assertOAuthUrl(redirectUri)
       const redirect = new URL(redirectUri)
       attempt.removeCallback = this.ctx.effect(() => {
         // The authorization server's redirect is a cross-site navigation, which route admission refuses,
@@ -195,7 +197,7 @@ export class McpOAuthAuthorization {
           let received: URL
           try { received = new URL(req.url ?? '/', `${redirect.protocol}//${req.headers.host ?? ''}`) }
           catch { await next(); return }
-          if (received.origin !== redirect.origin || received.pathname !== redirect.pathname) { await next(); return }
+          if (received.origin !== redirect.origin || received.pathname !== path) { await next(); return }
           const reply = (status: number, page: keyof typeof CALLBACK_PAGES = 'incomplete'): void => {
             res.writeHead(status, {
               'cache-control': 'no-store',
@@ -241,6 +243,7 @@ export class McpOAuthAuthorization {
       }, 'mcp-oauth.callback')
       const resolved = await this.binding.resolve(signal)
       const serverUrl = new URL(resolved.url).href
+      const configuredSecret = await this.binding.resolveOAuthClientSecret(signal)
       const fetch = oauthFetch(signal, this.config.oauth.requestTimeoutMs)
       const challengeResponse = await fetch(serverUrl, { headers: { ...resolved.headers, Accept: 'application/json, text/event-stream' } })
       const challenge = extractWWWAuthenticateParams(challengeResponse)
@@ -256,11 +259,16 @@ export class McpOAuthAuthorization {
         clientInformation: async (context) => {
           if (context === undefined) throw new McpLocalError('MCP OAuth issuer is unavailable', 'MCP_OAUTH_FAILED')
           clientKey = issuerKey(context.issuer)
-          information = await this.credentials.client(clientKey, context.issuer)
-          this.binding.remember(information?.client_secret)
-          if (information === undefined && this.config.oauth.clientId !== undefined) {
-            information = { client_id: this.config.oauth.clientId, issuer: context.issuer }
+          if (this.config.oauth.clientId !== undefined) {
+            information = {
+              client_id: this.config.oauth.clientId,
+              ...configuredSecret === undefined ? {} : { client_secret: configuredSecret },
+              issuer: context.issuer,
+            }
             await this.credentials.saveClient(clientKey, context.issuer, information, signal)
+          } else {
+            information = await this.credentials.client(clientKey, context.issuer)
+            this.binding.remember(information?.client_secret)
           }
           return information
         },

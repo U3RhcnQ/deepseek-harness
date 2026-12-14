@@ -60,6 +60,26 @@ export class McpTemplateBinding<T extends Config = Config> {
   }
 
   /**
+   * Resolve the configured OAuth client secret and retain it for redaction.
+   * @param signal - cancellation checked before and after resolution.
+   * @returns the secret, or undefined when the configuration names none.
+   * @throws when the configured template names an unset credential or no credentials provider is loaded.
+   */
+  async resolveOAuthClientSecret(signal: AbortSignal): Promise<string | undefined> {
+    signal.throwIfAborted()
+    const value = this.config.transport === 'streamable-http' ? this.config.oauth?.clientSecret : undefined
+    if (value === undefined) return undefined
+    const provider = this.ctx.get('credentials')
+    if (provider === undefined) throw new McpLocalError('MCP OAuth client secret requires a credentials provider', 'MCP_CREDENTIALS_UNAVAILABLE')
+    const resolved = await resolveTemplateString(value, `mcp-client(${this.config.serverName}): oauth.clientSecret`, async (ref) => {
+      const result = await provider.resolve(ref as CredentialRef)
+      return result === undefined ? undefined : this.remember(result.value)
+    })
+    signal.throwIfAborted()
+    return this.remember(resolved)
+  }
+
+  /**
    * Replace every secret this binding resolved or remembered, including earlier rotations.
    * @param text - diagnostic or upstream text.
    * @returns the text with those secrets replaced by `[redacted]`.
