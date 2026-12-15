@@ -10,7 +10,7 @@ dsh --profile web --public-url https://app.example/ui/ --trusted-host app.exampl
 
 ## What `--public-url` advertises
 
-`--public-url` accepts an `http://` or `https://` root with an optional mount prefix and normalizes it to end in `/`. It supplies the printed and opened startup URL, `DSH_WEB_URL`, and the Web GUI URL in the agent's runtime context. The webserver keeps serving origin-root routes and never learns the mount. The `publicUrl` config field publishes the same advertisement.
+`--public-url` accepts an `http://` or `https://` root with an optional mount prefix and normalizes it to end in `/`. It supplies the printed and opened startup URL, `DSH_WEB_URL`, the Web GUI URL in the agent's runtime context, and the browser-facing root for OAuth callback URLs of MCP connectors (including any mount prefix). The webserver keeps serving origin-root routes and never learns the mount. The `publicUrl` config field publishes the same advertisement. A browser that must complete OAuth must reach this root; a proxy must forward the callback with the original `Host` header, and HTTPS is required except on loopback.
 
 ## What the proxy must do
 

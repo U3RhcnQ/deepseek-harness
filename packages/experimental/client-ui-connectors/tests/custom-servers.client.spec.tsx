@@ -297,13 +297,14 @@ interface PageChange {
   readonly saving?: boolean
   readonly probe?: ProbeState
   readonly withActions?: boolean
+  readonly oauthRedirectUri?: string
 }
 
 function renderPage(initial: ServerDraft, change: PageChange = {}) {
   const onSave = vi.fn(), onProbe = vi.fn(), onDelete = vi.fn()
-  const { status, entry, taken = [], saving = false, probe, withActions = false } = change
+  const { status, entry, taken = [], saving = false, probe, withActions = false, oauthRedirectUri } = change
   render(<ServerDetail initial={initial} status={status} entry={entry} taken={taken} saving={saving} t={t}
-    account={<div data-account-section />} probe={probe} onProbe={withActions ? onProbe : undefined}
+    account={<div data-account-section />} oauthRedirectUri={oauthRedirectUri} probe={probe} onProbe={withActions ? onProbe : undefined}
     onDelete={withActions ? onDelete : undefined} onSave={onSave} />)
   const root = page()!
   return { onSave, onProbe, onDelete, root, save: () => { fireEvent.click(within(root).getByRole('button', { name: en['form.save'] })) } }
@@ -359,6 +360,27 @@ describe('ServerDetail', () => {
     const fresh = renderPage({ ...emptyDraft(), name: 'wiki', url: 'https://wiki.example/mcp' })
     fireEvent.click(within(fresh.root).getByRole('tab', { name: en['form.authToken'] }))
     expect(fresh.root.querySelector('input[type="password"]')).toHaveProperty('placeholder', '')
+  })
+
+  it('asks for an OAuth client secret, shows the Host redirect URI, and requires a client ID', () => {
+    const form = renderPage(
+      { ...REMOTE, auth: 'oauth', clientId: 'app', clientSecret: 's3cret' },
+      { oauthRedirectUri: 'https://dsh.example/mcp/oauth/callback/abc' },
+    )
+    const secret = within(form.root).getByLabelText(en['form.clientSecret']) as HTMLInputElement
+    expect(secret.value).toBe('s3cret')
+    fireEvent.change(secret, { target: { value: '' } })
+    typeInto(form.root, en['form.scope'], 'read')
+    const redirect = within(form.root).getByLabelText(en['form.oauthRedirectUri']) as HTMLInputElement
+    expect(redirect.value).toBe('https://dsh.example/mcp/oauth/callback/abc')
+    expect(redirect.readOnly).toBe(true)
+    form.save()
+    expect(form.onSave).toHaveBeenCalledWith(expect.objectContaining({ auth: 'oauth', clientId: 'app', scope: 'read' }))
+    cleanup()
+    const invalid = renderPage({ ...REMOTE, auth: 'oauth', clientId: '', clientSecret: 's3cret' })
+    invalid.save()
+    expect(within(invalid.root).getByRole('alert').textContent).toBe(en['problem.client-secret-without-client-id'])
+    expect(invalid.onSave).not.toHaveBeenCalled()
   })
 
   it('edits header rows, including a secret row whose stored value stays unless replaced', () => {

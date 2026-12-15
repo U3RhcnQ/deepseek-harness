@@ -15,7 +15,7 @@ const EXPRESSION_KEY = '__jsExpr'
 // A save writes these fields again, except `enabled`, which a server row refuses and a save therefore drops.
 const FORM_FIELDS = ['serverName', 'transport', 'url', 'headers', 'command', 'args', 'env', 'cwd', 'enabled', 'oauth']
 // A save writes these `oauth` fields again and keeps the others, such as the credential key of the grant.
-const OAUTH_FORM_FIELDS = ['clientId', 'scope']
+const OAUTH_FORM_FIELDS = ['clientId', 'clientSecret', 'scope']
 
 /**
  * The draft of a new server.
@@ -24,7 +24,7 @@ const OAUTH_FORM_FIELDS = ['clientId', 'scope']
 export function emptyDraft(): ServerDraft {
   return {
     name: '', transport: 'streamable-http', url: '', headers: [], command: '', args: [], env: [], cwd: '',
-    auth: 'none', token: '', clientId: '', scope: '',
+    auth: 'none', token: '', clientId: '', clientSecret: '', scope: '',
   }
 }
 
@@ -81,6 +81,7 @@ export function draftFromEntry(name: string, raw: Readonly<Record<string, JsonVa
   const authorization = Object.keys(headers).find(key => key.toLowerCase() === 'authorization')
   const bearer = authorization === undefined ? null : BEARER_VALUE.exec(text(headers[authorization]))
   const oauth = record(raw.oauth)
+  const clientSecret = SECRET_VALUE.exec(text(oauth.clientSecret))
   const otherHeaders = Object.fromEntries(Object.entries(headers).filter(([key]) => bearer === null || key !== authorization))
   return {
     name,
@@ -95,6 +96,8 @@ export function draftFromEntry(name: string, raw: Readonly<Record<string, JsonVa
     token: '',
     tokenRef: bearer?.[1],
     clientId: text(oauth.clientId),
+    clientSecret: '',
+    ...clientSecret === null ? {} : { clientSecretRef: clientSecret[1] },
     scope: text(oauth.scope),
   }
 }
@@ -120,6 +123,14 @@ export function validateDraft(draft: ServerDraft, taken: readonly string[], raw:
   const prefix = draft.transport === 'stdio' ? 'ENV' : 'HEADER'
   const refs = keyed.filter(row => row.secret).map(row => rowRef(draft.name, prefix, row))
   if (draft.transport !== 'stdio' && draft.auth === 'token') refs.push(draft.tokenRef ?? credentialRef(draft.name, 'TOKEN'))
+  const rawOAuth = record(raw.oauth)
+  const hasOAuthSecret = draft.auth === 'oauth'
+    && (draft.clientSecret.trim() !== '' || draft.clientSecretRef !== undefined || text(rawOAuth.clientSecret) !== '')
+  if (hasOAuthSecret) {
+    const ref = draft.clientSecretRef ?? credentialRef(draft.name, 'OAUTH_CLIENT_SECRET')
+    refs.push(ref)
+    if (draft.clientId.trim() === '') problems.push('client-secret-without-client-id')
+  }
   if (new Set(keyed.map(row => credentialRef('', row.key.trim()))).size !== keyed.length || new Set(refs).size !== refs.length) {
     problems.push('row-key-duplicate')
   }
@@ -131,7 +142,7 @@ export function validateDraft(draft: ServerDraft, taken: readonly string[], raw:
   if (!URL.canParse(draft.url) || !['http:', 'https:'].includes(new URL(draft.url).protocol)) problems.push('url-invalid')
   if (draft.auth === 'token' && draft.token === '' && draft.tokenRef === undefined) problems.push('token-missing')
   // The name forms the credential key of the grant unless the previous entry names one, which the save keeps.
-  const named = draft.auth === 'oauth' && record(raw.oauth).credentialKey === undefined
+  const named = draft.auth === 'oauth' && rawOAuth.credentialKey === undefined
   if (named && SERVER_NAME.test(draft.name) && !OAUTH_NAME.test(draft.name)) problems.push('name-oauth')
   if (draft.auth !== 'none' && draft.headers.some(row => row.key.trim().toLowerCase() === 'authorization')) problems.push('authorization-header')
   return problems
@@ -156,8 +167,8 @@ function rowValues(
 
 /**
  * Write a draft as an entry, keeping the fields of the previous entry that the form does not edit. An OAuth entry keeps
- * the `oauth` fields of the previous entry other than the client ID and scope, and names its grant `mcp-client/<name>`
- * when the previous entry names none.
+ * the `oauth` fields of the previous entry other than the client ID, client secret, and scope, and names its grant
+ * `mcp-client/<name>` when the previous entry names none.
  * @param draft - the draft.
  * @param raw - the previous entry, if any.
  * @returns the entry, which names the server in `serverName`, and the secret values entered in the form.
@@ -182,9 +193,20 @@ export function entryFromDraft(draft: ServerDraft, raw: Readonly<Record<string, 
     headers.Authorization = `Bearer \${credential:${ref}}`
   }
   if (draft.auth !== 'oauth') return { entry: { ...kept, transport: 'streamable-http', url: draft.url.trim(), headers }, secrets }
-  const oauth = {
-    credentialKey: `mcp-client/${draft.name}`, ...unedited(record(raw.oauth), OAUTH_FORM_FIELDS),
+  const rawOAuth = record(raw.oauth)
+  const oauth: Record<string, JsonValue> = {
+    credentialKey: `mcp-client/${draft.name}`, ...unedited(rawOAuth, OAUTH_FORM_FIELDS),
     ...draft.clientId.trim() === '' ? {} : { clientId: draft.clientId.trim() }, ...draft.scope.trim() === '' ? {} : { scope: draft.scope.trim() },
+  }
+  if (draft.clientSecret !== '') {
+    const ref = draft.clientSecretRef ?? credentialRef(draft.name, 'OAUTH_CLIENT_SECRET')
+    secrets.push({ ref, value: draft.clientSecret })
+    oauth.clientSecret = `\${credential:${ref}}`
+  } else if (draft.clientSecretRef !== undefined) {
+    oauth.clientSecret = `\${credential:${draft.clientSecretRef}}`
+  } else if (text(rawOAuth.clientSecret) !== '') {
+    // A hand-written literal or multi-token secret stays untouched until the form enters a replacement.
+    oauth.clientSecret = text(rawOAuth.clientSecret)
   }
   return { entry: { ...kept, transport: 'streamable-http', url: draft.url.trim(), headers, oauth }, secrets }
 }
@@ -199,6 +221,7 @@ export function entryRefs(raw: Readonly<Record<string, JsonValue>>): string[] {
   const values = [
     raw.url, ...Object.values(record(raw.headers)),
     raw.command, ...Array.isArray(raw.args) ? raw.args : [], ...Object.values(record(raw.env)), raw.cwd,
+    record(raw.oauth).clientSecret,
   ]
   return [...new Set(values.flatMap(value => [...text(value).matchAll(CREDENTIAL_TOKEN)].map(token => token[1] as string)))]
 }

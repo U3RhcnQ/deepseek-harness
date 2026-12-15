@@ -40,6 +40,7 @@ export type { McpServerInstance } from './host.ts'
 export type { McpConnectionStatusHandle } from './status.ts'
 export type * from './types.ts'
 export type { McpOAuthAuthorization } from './oauth.ts'
+export { oauthCallbackPath, oauthRedirectUri } from './oauth-callback.ts'
 export type { McpOAuthConfig, McpOAuthConfigInput } from './oauth-options.ts'
 export type { McpProbeOptions } from './probe.ts'
 

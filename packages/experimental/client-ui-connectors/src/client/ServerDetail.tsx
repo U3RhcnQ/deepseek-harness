@@ -16,6 +16,8 @@ import css from './CustomServers.module.css'
 
 type T = Translate<ConnectorsLocaleKey>
 
+const ignoreChange = (): void => undefined
+
 function probeText(probe: ProbeState, t: T): string {
   switch (probe.status) {
     case 'running': return t('custom.probing')
@@ -100,10 +102,11 @@ function ArgEntry({ index, arg, args, t, onChange, onRemove }: {
 }
 
 /** One labelled draft field; its own component keeps the change handler stable. */
-function Field({ label, value, disabled, type, placeholder, onChange }: {
+function Field({ label, value, disabled, readOnly, type, placeholder, onChange }: {
   readonly label: string
   readonly value: string
   readonly disabled?: boolean | undefined
+  readonly readOnly?: boolean | undefined
   readonly type?: string | undefined
   readonly placeholder?: string | undefined
   readonly onChange: (value: string) => void
@@ -112,7 +115,7 @@ function Field({ label, value, disabled, type, placeholder, onChange }: {
   return (
     <label className={css.field}>
       <span className={css.label}>{label}</span>
-      <Input value={value} onChange={edit} disabled={disabled} type={type} placeholder={placeholder} />
+      <Input value={value} onChange={edit} disabled={disabled} readOnly={readOnly} type={type} placeholder={placeholder} />
     </label>
   )
 }
@@ -183,17 +186,23 @@ function StdioFields({ draft, t, onCommand, onArgs, onEnv, onCwd }: {
 }
 
 /** The remote transport's inputs: the URL, the authentication choice and its fields, and the headers. */
-function HttpFields({ draft, t, onUrl, onAuth, onToken, onClientId, onScope, onHeaders }: {
+function HttpFields({ draft, t, oauthRedirectUri, onUrl, onAuth, onToken, onClientId, onClientSecret, onScope, onHeaders }: {
   readonly draft: ServerDraft
   readonly t: T
+  readonly oauthRedirectUri: string | undefined
   readonly onUrl: (value: string) => void
   readonly onAuth: (auth: AuthKind) => void
   readonly onToken: (value: string) => void
   readonly onClientId: (value: string) => void
+  readonly onClientSecret: (value: string) => void
   readonly onScope: (value: string) => void
   readonly onHeaders: (headers: readonly DraftRow[]) => void
 }) {
   const tokenPlaceholder = draft.tokenRef === undefined ? undefined : t('form.storedSecret')
+  const clientSecretPlaceholder = draft.clientSecretRef === undefined ? undefined : t('form.storedSecret')
+  const redirectField = oauthRedirectUri === undefined
+    ? null
+    : <Field label={t('form.oauthRedirectUri')} value={oauthRedirectUri} readOnly onChange={ignoreChange} />
   return (
     <>
       <Field label={t('form.url')} value={draft.url} placeholder={t('form.urlPlaceholder')} onChange={onUrl} />
@@ -210,7 +219,10 @@ function HttpFields({ draft, t, onUrl, onAuth, onToken, onClientId, onScope, onH
         ? (
           <>
             <Field label={t('form.clientId')} value={draft.clientId} onChange={onClientId} />
+            <Field label={t('form.clientSecret')} value={draft.clientSecret} type="password"
+              placeholder={clientSecretPlaceholder} onChange={onClientSecret} />
             <Field label={t('form.scope')} value={draft.scope} onChange={onScope} />
+            {redirectField}
           </>
         )
         : null}
@@ -228,7 +240,7 @@ function HttpFields({ draft, t, onUrl, onAuth, onToken, onClientId, onScope, onH
  * server that is on has a test, and a new or inherited one has no removal.
  * @returns the page and its confirmations.
  */
-export function ServerDetail({ initial, status, entry, taken, saving, t, account, probe, onProbe, onDelete, onSave }: {
+export function ServerDetail({ initial, status, entry, taken, saving, t, account, oauthRedirectUri, probe, onProbe, onDelete, onSave }: {
   readonly initial: ServerDraft
   readonly status: CustomServerStatus | undefined
   readonly entry: Readonly<Record<string, JsonValue>> | undefined
@@ -236,6 +248,7 @@ export function ServerDetail({ initial, status, entry, taken, saving, t, account
   readonly saving: boolean
   readonly t: T
   readonly account: ReactNode
+  readonly oauthRedirectUri?: string | undefined
   readonly probe: ProbeState | undefined
   readonly onProbe: (() => void) | undefined
   readonly onDelete: (() => void) | undefined
@@ -275,6 +288,7 @@ export function ServerDetail({ initial, status, entry, taken, saving, t, account
   const editUrl = useCallback((url: string): void => { set({ url }) }, [set])
   const editToken = useCallback((token: string): void => { set({ token }) }, [set])
   const editClientId = useCallback((clientId: string): void => { set({ clientId }) }, [set])
+  const editClientSecret = useCallback((clientSecret: string): void => { set({ clientSecret }) }, [set])
   const editScope = useCallback((scope: string): void => { set({ scope }) }, [set])
   const editArgs = useCallback((args: readonly string[]): void => { set({ args }) }, [set])
   const editEnv = useCallback((env: readonly DraftRow[]): void => { set({ env }) }, [set])
@@ -302,8 +316,8 @@ export function ServerDetail({ initial, status, entry, taken, saving, t, account
         {draft.transport === 'stdio'
           ? <StdioFields draft={draft} t={t} onCommand={editCommand} onArgs={editArgs} onEnv={editEnv} onCwd={editCwd} />
           : (
-            <HttpFields draft={draft} t={t} onUrl={editUrl} onAuth={setAuth} onToken={editToken}
-              onClientId={editClientId} onScope={editScope} onHeaders={editHeaders} />
+            <HttpFields draft={draft} t={t} oauthRedirectUri={oauthRedirectUri} onUrl={editUrl} onAuth={setAuth} onToken={editToken}
+              onClientId={editClientId} onClientSecret={editClientSecret} onScope={editScope} onHeaders={editHeaders} />
           )}
         {submitted && problems.length > 0
           ? <ul className={css.problems} role="alert">{problems.map(problem => <li key={problem}>{t(`problem.${problem}`)}</li>)}</ul>

@@ -49,6 +49,8 @@ interface Setup {
   readonly without?: 'configEditor' | 'pluginManager' | 'credentials' | 'mcpManager'
   /** Whether the MCP account service runs. */
   readonly accounts?: boolean
+  /** The browser-facing root the Web app advertises, when one is mounted. */
+  readonly publicRoot?: string
 }
 
 function entryOf(id: string, seed: Seed): RowEntry {
@@ -145,6 +147,11 @@ async function bench(seeds: Record<string, Seed> = { docs: { config: DOCS } }, s
   for (const [name, double] of Object.entries(doubles)) {
     if (name !== setup.without) ctx.provide(name, double)
   }
+  const publicRoot = setup.publicRoot
+  if (publicRoot !== undefined) {
+    ctx.provide('webServer', { getOrigin: () => 'http://127.0.0.1:3080' })
+    ctx.provide('webApp', { getAdvertisedUrl: () => publicRoot })
+  }
   if (setup.accounts === true) ctx.provide('mcpAccounts', { register })
   const fiber = ctx.plugin(Connectors)
   await fiber
@@ -193,6 +200,15 @@ it('lists every server row with its state, marking the rows a bundle adds and th
       { id: 'mcp-server-nothing', name: 'mcp-server-nothing', state: 'on', inherited: false },
     ],
   })
+})
+
+it('shows the OAuth redirect URI the Host derives from the advertised root', async () => {
+  const b = await bench({ docs: { config: OAUTH } }, { publicRoot: 'https://dsh.example/ui/' })
+  const list = await read(b.service)
+  expect(list).toMatchObject({ servers: [{
+    name: 'docs',
+    oauthRedirectUri: expect.stringMatching(/^https:\/\/dsh\.example\/ui\/mcp\/oauth\/callback\/[0-9a-f]{64}$/) as string,
+  }] })
 })
 
 it('lists a row that is switched on and does not run as failed, with the reason', async () => {
@@ -289,6 +305,19 @@ it('writes the row before storing its new secrets, then deletes the secrets the 
   expect(b.calls).toEqual(['editRow mcp-server-docs', 'set MCP_DOCS_TOKEN', 'unset MCP_DOCS_HEADER_X_OLD'])
 })
 
+it('stores an OAuth client secret as a credential reference and removes it when OAuth is dropped', async () => {
+  const b = await bench({ docs: { config: OAUTH } })
+  await b.service.saveServer({ ...PLAIN, auth: 'oauth', clientId: 'app', clientSecret: 's3cret' }, await b.revision(), 'mcp-server-docs')
+  expect(b.options('docs')?.config).toMatchObject({
+    serverName: 'docs', transport: 'streamable-http', url: DOCS_URL, headers: {},
+    oauth: { credentialKey: 'mcp-client/docs', clientId: 'app', clientSecret: '${credential:MCP_DOCS_OAUTH_CLIENT_SECRET}' },
+  })
+  expect(b.set).toHaveBeenCalledWith('MCP_DOCS_OAUTH_CLIENT_SECRET', 's3cret')
+  await b.service.saveServer(PLAIN, await b.revision(), 'mcp-server-docs')
+  expect(b.unset).toHaveBeenCalledWith('MCP_DOCS_OAUTH_CLIENT_SECRET')
+  expect(b.options('docs')?.config).not.toHaveProperty('oauth')
+})
+
 it('keeps the fields of the previous config that the form does not show', async () => {
   const b = await bench({ docs: { config: { ...OAUTH, toolLoading: 'on-demand' } } })
   await b.service.saveServer({ ...PLAIN, auth: 'oauth' }, await b.revision(), 'mcp-server-docs')
@@ -341,6 +370,8 @@ it('refuses a draft that keeps a stored secret its row does not use', async () =
     code: 'connectors/refused', message: 'the server names a credential reference its entry does not use',
   })
   await expect(b.service.saveServer({ ...TOKEN, token: '', tokenRef: 'DEEPSEEK_API_KEY' }, revision, 'mcp-server-docs'))
+    .rejects.toMatchObject({ code: 'connectors/refused' })
+  await expect(b.service.saveServer({ ...PLAIN, auth: 'oauth', clientId: 'app', clientSecretRef: 'DEEPSEEK_API_KEY' }, revision, 'mcp-server-docs'))
     .rejects.toMatchObject({ code: 'connectors/refused' })
   await expect(b.service.saveServer({ ...borrowed, name: 'wiki' }, revision)).rejects.toMatchObject({ code: 'connectors/refused' })
   const kept: ServerDraft = { ...PLAIN, headers: [{ key: 'X-Old', value: '', secret: true, ref: 'MCP_DOCS_HEADER_X_OLD' }] }

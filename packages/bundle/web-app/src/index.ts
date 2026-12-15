@@ -30,7 +30,7 @@ import { parsePublicUrl } from './public-url.ts'
 /** The Web GUI this process serves, provided by the `web-runtime` row. */
 export interface WebApp {
   /**
-   * The URL this GUI advertises, also used for `DSH_WEB_URL` and the startup URL line.
+   * The URL this GUI advertises, used for `DSH_WEB_URL`, the startup URL line, and browser-facing OAuth callback URLs.
    * @returns the configured `publicUrl`, otherwise the listener origin.
    */
   getAdvertisedUrl(): string
@@ -65,8 +65,9 @@ export interface Config {
   /**
    * Canonical HTTP(S) root to advertise in the printed and opened URL,
    * `DSH_WEB_URL`, and `webApp.getAdvertisedUrl()`, which supplies the Web GUI
-   * URL in agent runtime context, e.g. `https://app.example/ui/`, normalized to end in `/`. Configures no routing
-   * or authentication; see [public deployments](../README.md#public-deployments).
+   * URL in agent runtime context, e.g. `https://app.example/ui/`, normalized to end in `/`. Also supplies the
+   * browser-facing OAuth callback root for connectors, including the mount prefix. Configures no routing or
+   * authentication; see [public deployments](../README.md#public-deployments).
    * Absent or YAML `null` advertises the bind-address URL.
    */
   publicUrl?: string

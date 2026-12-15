@@ -4,7 +4,7 @@ import { Socket } from 'node:net'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Client, UnauthorizedError } from '@modelcontextprotocol/client'
 import * as Connection from '@deepseek-ai/dsh-client-connection'
-import { parseCredentialKey } from '@deepseek-ai/dsh-credentials'
+import { credentialRef, parseCredentialKey } from '@deepseek-ai/dsh-credentials'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import { apply, type Config } from '../src/index.ts'
@@ -81,6 +81,119 @@ describe('MCP OAuth', () => {
     url.searchParams.set('code', 'fixture-code')
     expect((await fetch(url)).status).toBe(200)
     await phase(() => owner.current(), 'authorized')
+  })
+
+  it('uses the advertised public root and mount prefix for the callback', async () => {
+    const world = await oauthWorld()
+    const origin = world.ctx.webServer.getOrigin()
+    world.advertise(`${origin}/ui/`)
+    const owner = world.owner()
+    await owner.start()
+    const waiting = await phase(() => owner.current(), 'waiting-browser')
+    const authorization = new URL(waiting.authorizationUrl!)
+    const redirect = new URL(authorization.searchParams.get('redirect_uri')!)
+    expect(redirect.origin).toBe(origin)
+    expect(redirect.pathname).toMatch(/^\/ui\/mcp\/oauth\/callback\/[0-9a-f]{64}$/)
+    redirect.searchParams.set('state', authorization.searchParams.get('state')!)
+    redirect.searchParams.set('iss', authorization.origin)
+    redirect.searchParams.set('code', 'fixture-code')
+    const throughProxy = new URL(redirect.origin + redirect.pathname.slice('/ui'.length) + redirect.search)
+    expect((await fetch(throughProxy)).status).toBe(200)
+    await phase(() => owner.current(), 'authorized')
+  })
+
+  it('builds an HTTPS redirect URI from an advertised public root', async () => {
+    const world = await oauthWorld()
+    world.advertise('https://dsh.example.invalid/ui/')
+    const owner = world.owner()
+    await owner.start()
+    const waiting = await phase(() => owner.current(), 'waiting-browser')
+    const redirect = new URL(new URL(waiting.authorizationUrl!).searchParams.get('redirect_uri')!)
+    expect(redirect.href).toMatch(/^https:\/\/dsh\.example\.invalid\/ui\/mcp\/oauth\/callback\/[0-9a-f]{64}$/)
+    await owner.cancel(waiting.id)
+  })
+
+  it('refuses a plaintext advertised root outside loopback', async () => {
+    const world = await oauthWorld()
+    world.advertise('http://dsh.example.invalid/ui/')
+    const owner = world.owner()
+    await owner.start()
+    await vi.waitFor(() => { expect(owner.current()?.phase).toBe('failed') }, { timeout: 5000 })
+    expect(owner.current()?.lastError).toBe('MCP OAuth requires HTTPS except for loopback HTTP')
+    expect(world.tokens()).toBe(0)
+  })
+
+  it('authenticates a pre-registered confidential client with its configured secret', async () => {
+    const world = await oauthWorld()
+    const config = {
+      ...world.config,
+      oauth: { ...world.config.oauth, clientId: 'confidential-client', clientSecret: 'configured-client-secret' },
+    }
+    const owner = world.owner(config)
+    await authorize(owner)
+    expect(world.registrations()).toBe(0)
+    const exchange = world.requests.find(request => request.path === '/token')!
+    expect(exchange.form.get('client_id')).toBe('confidential-client')
+    expect(exchange.form.get('client_secret')).toBe('configured-client-secret')
+    const signal = new AbortController().signal
+    const store = new McpOAuthCredentials(world.ctx, config.oauth)
+    const grant = await store.read(config.url, signal)
+    const client = await store.client(parseCredentialKey(grant.clientKey), grant.issuer)
+    expect(client).toMatchObject({ client_id: 'confidential-client', client_secret: 'configured-client-secret' })
+    await world.ctx.credentials.modifyRecord(store.key, async (record) => {
+      if (record?.kind !== 'grant') throw new Error('Missing grant')
+      return { ...record, payload: { ...grant, expiresAt: 0 } }
+    })
+    world.behavior.token = async ({ form, response }) => {
+      expect(form.get('client_secret')).toBe('configured-client-secret')
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        access_token: 'renewed', token_type: 'Bearer', expires_in: 3600,
+      }))
+    }
+    expect(await store.transport(grant, signal, fetch).authProvider.token()).toBe('renewed')
+  })
+
+  it('resolves a credential-referenced client secret and redacts it from logs', async () => {
+    const world = await oauthWorld()
+    const logs = captureLogs(world.ctx)
+    await world.ctx.credentials.set(credentialRef('MCP_CLIENT_SECRET'), 'private-configured-secret')
+    const config = {
+      ...world.config,
+      oauth: { ...world.config.oauth, clientId: 'confidential-client', clientSecret: '${credential:MCP_CLIENT_SECRET}' },
+    }
+    world.behavior.token = async ({ form, response }) => {
+      response.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({
+        error: 'invalid_request', error_description: `echo ${form.get('client_secret') ?? 'missing'}`,
+      }))
+    }
+    const owner = world.owner(config)
+    await owner.start()
+    await callback(await phase(() => owner.current(), 'waiting-browser'), { code: 'private-code' })
+    expect((await phase(() => owner.current(), 'failed')).lastError).toBe('MCP OAuth request failed')
+    const output = logs.join('\n')
+    expect(output).toContain('echo [redacted]')
+    expect(output).not.toContain('private-configured-secret')
+  })
+
+  it('fails a credential-referenced client secret that is not configured', async () => {
+    const world = await oauthWorld()
+    const owner = world.owner({
+      ...world.config,
+      oauth: { ...world.config.oauth, clientId: 'confidential-client', clientSecret: '${credential:MISSING_CLIENT_SECRET}' },
+    })
+    await owner.start()
+    await vi.waitFor(() => { expect(owner.current()?.phase).toBe('failed') }, { timeout: 5000 })
+    expect(owner.current()?.lastError).toContain('MISSING_CLIENT_SECRET')
+    expect(world.tokens()).toBe(0)
+  })
+
+  it('refuses a client secret without a client ID or with malformed template syntax', async () => {
+    const world = await oauthWorld()
+    expect(() => new McpOAuthCredentials(world.ctx, { ...world.config.oauth, clientSecret: 'secret' }))
+      .toThrow('clientSecret requires clientId')
+    expect(() => new McpOAuthCredentials(world.ctx, {
+      ...world.config.oauth, clientId: 'client', clientSecret: '${secret}',
+    })).toThrow('not a template token')
   })
 
   it('fails before publishing a plaintext authorization page outside loopback', async () => {

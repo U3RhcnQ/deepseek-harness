@@ -136,7 +136,10 @@ export async function oauthWorld(interactive = true, webHost = '127.0.0.1') {
     releases.push(gate.resolve)
     return gate
   }
-  return { ctx, config, owner, behavior, requests, origin, barrier,
+  const advertise = (url: string): void => {
+    ctx.provide('webApp', { getAdvertisedUrl: () => url })
+  }
+  return { ctx, config, owner, behavior, requests, origin, barrier, advertise,
     registrations: () => registrationCount, tokens: () => tokenCount }
 }
 
